@@ -27,4 +27,6 @@ end tell
 A
 sync; hdiutil detach -quiet "/Volumes/Polka"
 hdiutil convert -quiet -ov "$T/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "dist/Polka-$V.dmg"
+# signature for in-app updates: without it installed copies ignore the release
+K=~/.polka_update_key; [[ -f $K ]] && swift sign.swift $K "dist/Polka-$V.dmg" && echo "signed"
 ls -lh "dist/Polka-$V.dmg" | awk '{print $5}'; shasum -a 256 "dist/Polka-$V.dmg"
