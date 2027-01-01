@@ -8,7 +8,12 @@ let prefs: UserDefaults = ProcessInfo.processInfo.environment["LAUNCHPAD_DIR"] =
 /// Запуск при входе в систему
 enum Login {
     static var on: Bool { SMAppService.mainApp.status == .enabled }
-    static func set(_ v: Bool) throws { if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+    static func set(_ v: Bool) throws { prefs.set(v, forKey: "login"); if v { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+    /// После обновления система может забыть автозапуск: возвращаем, если человек его включал и сам не снимал в настройках Mac
+    static func keep() {
+        let was = prefs.string(forKey: "ran"); prefs.set(appVersion, forKey: "ran")
+        if on { prefs.set(true, forKey: "login") } else if prefs.bool(forKey: "login") { if was != appVersion, SMAppService.mainApp.status != .requiresApproval { try? SMAppService.mainApp.register() } else { prefs.set(false, forKey: "login") } }
+    }
     /// Запустила система, а не человек: сетку не показываем
     static var launched: Bool {
         if let e = NSAppleEventManager.shared().currentAppleEvent, e.eventID == AEEventID(kAEOpenApplication), e.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem) { return true }
@@ -25,7 +30,8 @@ enum Login {
 /// Сочетание клавиш, которое открывает сетку
 struct Key: Equatable {
     var code: Int, mods: UInt, name: String
-    static let usual = Key(code: kVK_F4, mods: 0, name: "F4")
+    /// Пока своя клавиша не выбрана, работает эта и запасная F4
+    static let usual = Key(code: kVK_Space, mods: NSEvent.ModifierFlags.option.rawValue, name: special[kVK_Space]!), spare = Key(code: kVK_F4, mods: 0, name: "F4")
     static let functional: [Int: String] = [kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20"]
     static let special: [Int: String] = [kVK_Space: L("Пробел", "Пробіл", "Space"), kVK_Return: "↩", kVK_Tab: "⇥", kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Escape: "⎋", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓", kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟"]
 

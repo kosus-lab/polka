@@ -104,11 +104,24 @@ final class Board: NSView, NSTextFieldDelegate {
         for l in [back, track, box, list, dots, bar] { stage.layer!.addSublayer(l) }
         boxPlate.backgroundColor = CGColor(gray: 1, alpha: 0.18); boxPlate.cornerRadius = 34; boxPlate.cornerCurve = .continuous; box.addSublayer(boxPlate); box.isHidden = true
         bar.backgroundColor = CGColor(gray: 1, alpha: 0.16); bar.cornerRadius = 12; bar.cornerCurve = .continuous; bar.addSublayer(lens); bar.addSublayer(cross)
+        pill.backgroundColor = CGColor(srgbRed: 0.36, green: 0.4, blue: 0.9, alpha: 1); pill.cornerRadius = 12; pill.cornerCurve = .continuous; pill.isHidden = true; pill.addSublayer(pillText); stage.layer!.addSublayer(pill)
         for f in [search, name] { f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none; f.textColor = .white; f.delegate = self; f.cell?.isScrollable = true; f.cell?.wraps = false; f.appearance = NSAppearance(named: .darkAqua); addSubview(f) }
         search.setAccessibilityLabel(L("Поиск", "Пошук", "Search")); name.alignment = .center; name.isHidden = true; name.setAccessibilityLabel(L("Название папки", "Назва папки", "Folder Name"))
         none.textColor = NSColor.white.withAlphaComponent(0.75); none.font = .systemFont(ofSize: 24, weight: .medium); none.alignment = .center; none.isHidden = true; addSubview(none)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Плашка о новой версии справа вверху
+    var notice: String? { didSet { if notice != oldValue { sync() } } }
+    var onNotice: () -> Void = {}
+    private let pill = CALayer(), pillText = CALayer()
+    private func showNotice() {
+        pill.isHidden = notice == nil || m.drag != nil
+        guard let n = notice, let (img, z) = Art.label(n, m.grid.font, 420, scale) else { return }
+        let w = z.width + 34, h = m.grid.font + 26
+        pill.frame = CGRect(x: m.grid.size.width - m.grid.side * 0.5 - w, y: bar.frame.midY - h / 2, width: w, height: h)
+        pillText.contents = img; pillText.contentsScale = scale; pillText.frame = CGRect(x: (w - z.width) / 2, y: (h - z.height) / 2, width: z.width, height: z.height)
+    }
 
     // MARK: подготовка
     func prepare(_ s: NSScreen) {
@@ -175,7 +188,7 @@ final class Board: NSView, NSTextFieldDelegate {
         // Плитка под мышью
         if let d = m.drag { if carried == nil { let t = Tile(); t.zPosition = 10; t.transform = CATransform3DMakeScale(1.12, 1.12, 1); t.set(d, m, scale, label: false); stage.layer!.addSublayer(t); carried = t } }
         else if let c = carried { c.removeFromSuperlayer(); carried = nil }
-        marks(); access()
+        showNotice(); marks(); access()
         let first = (m.pages.indices.contains(m.page) ? m.pages[m.page] : []).flatMap { $0.items.prefix(9) }
         Art.load(first) { self.sync() }; Art.load(Array(m.apps.keys)) { self.sync() }
     }
@@ -228,6 +241,7 @@ final class Board: NSView, NSTextFieldDelegate {
     private func at(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
     override func mouseDown(with e: NSEvent) {
         let p = at(e); began = nil
+        if !pill.isHidden, pill.frame.contains(p) { onNotice(); return }
         if bar.frame.contains(p) { if !m.query.isEmpty, p.x > bar.frame.maxX - 40 { m.query = "" }; focusSearch(); return }
         if m.query.isEmpty, m.open == nil, let i = m.pages.indices.first(where: { dot($0).contains(p) }) { m.go(i); return }
         if naming { focusSearch() }
@@ -250,12 +264,13 @@ final class Board: NSView, NSTextFieldDelegate {
     override func isAccessibilityElement() -> Bool { false }
     private func make() -> [Spot] {
         func one(_ t: String, _ r: CGRect, _ f: @escaping () -> Void) -> Spot { let s = Spot(); s.setAccessibilityRole(.button); s.setAccessibilityLabel(t); s.setAccessibilityParent(self); s.setAccessibilityFrameInParentSpace(CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height)); s.act = f; return s }
+        let top = pill.isHidden ? [] : [one(notice ?? "", pill.frame) { self.onNotice() }]
         let g = m.grid, k = CGSize(width: g.icon * 1.1, height: g.cell.height * 0.9)
         let r = { (c: CGPoint) in CGRect(x: c.x - k.width / 2, y: c.y - k.height / 2, width: k.width, height: k.height) }
         let one1 = { (p: String, c: CGPoint) in one(self.m.apps[p]?.name ?? "", r(c)) { self.m.launch(p) } }
         if !m.query.isEmpty { return m.found.enumerated().map { one1($1.path, g.center($0)) } }
         if let f = m.folder { return f.items.enumerated().map { one1($1, g.inner($0, f.items.count)) } }
-        return (m.pages.indices.contains(m.page) ? m.pages[m.page] : []).enumerated().map { i, s in one(m.title(s), r(g.center(i))) { self.m.press(s) } }
+        return top + (m.pages.indices.contains(m.page) ? m.pages[m.page] : []).enumerated().map { i, s in one(m.title(s), r(g.center(i))) { self.m.press(s) } }
             + m.pages.indices.map { i in one(L("Страница", "Сторінка", "Page") + " \(i + 1)", dot(i)) { self.m.go(i) } }
     }
 }

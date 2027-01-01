@@ -7,20 +7,22 @@ final class Panel: NSWindow { override var canBecomeKey: Bool { true }; override
 final class Delegate: NSObject, NSApplicationDelegate {
     let m = Model(); var w: Panel!, board: Board!; var hidAt = Date.distantPast
     var sum: CGFloat = 0, speed: CGFloat = 0, swiping = false, wheelAt = Date.distantPast
-    let corner = Corner(); var hot: EventHotKeyRef?
+    let corner = Corner(); var hot: [EventHotKeyRef] = []
+    var fresh: Update.Release?, failed: Update.Release?, updating = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         w = Panel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         w.isOpaque = true; w.backgroundColor = .black; w.hasShadow = false; w.isReleasedWhenClosed = false; w.title = appName
         w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) - 1)   // под Dock, над окнами
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]; w.animationBehavior = .none
-        board = Board(m); w.contentView = board; m.board = board
+        board = Board(m); w.contentView = board; m.board = board; board.onNotice = { [weak self] in self?.aside { self?.offer() } }
         m.close = { [weak self] in self?.hide() }
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .rightMouseDown]) { [weak self] e in self?.handle(e) ?? e }
         if installing() { return }
         let quiet = Login.launched
         welcome(); hotkey(); corner.start { [weak self] in if let s = self, !s.m.shown { s.toggle() } }
-        if !quiet { show() }
+        Login.keep(); watchUpdates()
+        if !quiet, !CommandLine.arguments.contains("--quiet") { show() }   // --quiet - после автообновления
         if CommandLine.arguments.contains("--bench") { bench() }
     }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows f: Bool) -> Bool { toggle(); return false }
@@ -35,11 +37,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
         m.query = ""; m.open = nil; m.pick = nil
         w.setFrame(s.frame, display: false); board.prepare(s)
         w.alphaValue = calm ? 1 : 0; NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
-        m.shown = true; fade(1); board.focusSearch(); m.rescan()
+        m.shown = true; fade(1); board.focusSearch(); m.rescan(); lookForUpdate()
     }
     func hide() {
         if !m.shown || m.drag != nil { return }
-        hidAt = Date(); m.shown = false; fade(0)
+        hidAt = Date(); m.shown = false; fade(0); quietUpdate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { if !self.m.shown { self.w.orderOut(nil); if NSApp.isActive { NSApp.hide(nil) } } }
     }
 
@@ -94,7 +96,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
             }
             menu.addItem(.separator())
             if !Old.pages().isEmpty { add(L("Вернуть раскладку старого Launchpad…", "Повернути розкладку старого Launchpad…", "Restore Old Launchpad Layout…")) { self.askRestore() } }
-            if appName == "Polka" { add(L("Проверить обновления (сейчас \(appVersion))…", "Перевірити оновлення (зараз \(appVersion))…", "Check for Updates (now \(appVersion))…")) { self.hide(); NSWorkspace.shared.open(URL(string: "https://github.com/kosus-lab/polka/releases/latest")!) } }
+            if Update.mine {
+                let u = sub(L("Обновления", "Оновлення", "Updates"))
+                add(L("Проверить сейчас (версия \(appVersion))…", "Перевірити зараз (версія \(appVersion))…", "Check Now (version \(appVersion))…"), u) { self.checkNow() }
+                add(L("Сообщать о новых версиях", "Повідомляти про нові версії", "Notify About New Versions"), u, on: Update.tell) { Update.tell.toggle(); self.board.notice = Update.tell ? self.noticeText : nil; self.lookForUpdate() }
+                add(L("Обновлять автоматически", "Оновлювати автоматично", "Update Automatically"), u, on: Update.auto) { Update.auto.toggle(); self.lookForUpdate() }
+            }
             add(L("Завершить ", "Завершити ", "Quit ") + appName) { NSApp.terminate(nil) }
             return menu
         }
@@ -129,7 +136,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     // MARK: установка и первый запуск
     func ask(_ t: String, _ d: String, _ b: [String], login: Bool = false) -> Bool {
         let a = NSAlert(); a.messageText = t; a.informativeText = d; b.forEach { a.addButton(withTitle: $0) }
-        if login { a.showsSuppressionButton = true; a.suppressionButton?.title = L("Запускать при входе в систему, чтобы F4 работала всегда", "Запускати під час входу в систему, щоб F4 працювала завжди", "Open at login, so that F4 always works") }
+        if login { a.showsSuppressionButton = true; a.suppressionButton?.title = L("Запускать при входе в систему, чтобы клавиша работала всегда", "Запускати під час входу в систему, щоб клавіша працювала завжди", "Open at login, so that the shortcut always works") }
         NSApp.activate(ignoringOtherApps: true); let r = a.runModal() == .alertFirstButtonReturn
         if login, a.suppressionButton?.state == .on { setLogin(true) }
         return r
@@ -164,12 +171,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     func askKey() {
         aside {
-            if let h = self.hot { UnregisterEventHotKey(h); self.hot = nil }
+            self.hot.forEach { UnregisterEventHotKey($0) }; self.hot = []
             let a = NSAlert(), f = KeyField(Key.now)
             a.messageText = L("Клавиша для \(appName)", "Клавіша для \(appName)", "Shortcut for \(appName)")
-            a.informativeText = L("Нажми новое сочетание: клавишу F1-F20 или любую вместе с ⌃, ⌥ либо ⇧⌘.", "Натисни нове сполучення: клавішу F1-F20 або будь-яку разом із ⌃, ⌥ чи ⇧⌘.", "Press a new shortcut: F1-F20, or any key with ⌃, ⌥ or ⇧⌘.")
+            a.informativeText = L("Нажми новое сочетание, например ⌥Пробел или ⌃⌥L. Подойдёт и одна клавиша из ряда F1-F12.", "Натисни нове сполучення, наприклад ⌥Пробіл або ⌃⌥L. Підійде й одна клавіша з ряду F1-F12.", "Press a new shortcut, for example ⌥Space or ⌃⌥L. A single key from the F1-F12 row works too.")
             a.accessoryView = f
-            for t in [L("Сохранить", "Зберегти", "Save"), L("Отмена", "Скасувати", "Cancel"), L("Вернуть F4", "Повернути F4", "Use F4")] { a.addButton(withTitle: t) }
+            for t in [L("Сохранить", "Зберегти", "Save"), L("Отмена", "Скасувати", "Cancel"), L("Вернуть ", "Повернути ", "Use ") + Key.usual.title] { a.addButton(withTitle: t) }
             a.window.initialFirstResponder = f; NSApp.activate(ignoringOtherApps: true)
             let was = Key.now, r = a.runModal()
             if r == .alertFirstButtonReturn { Key.now = f.key } else if r == .alertThirdButtonReturn { Key.now = .usual }
@@ -196,7 +203,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     func welcome() {
         guard let r = m.restored, ProcessInfo.processInfo.environment["LAUNCHPAD_STAY"] == nil else { return }
-        let how = L("\n\nЛистай двумя пальцами, начни печатать для поиска, перетащи иконку на иконку, чтобы сделать папку. Перетащи \(appName) из «Программ» в Dock, чтобы открывать одним щелчком. Ещё открывает F4. Остальное - по правой кнопке на пустом месте.", "\n\nГортай двома пальцями, почни друкувати для пошуку, перетягни іконку на іконку, щоб зробити папку. Перетягни \(appName) з «Програм» у Dock, щоб відкривати одним клацанням. Ще відкриває F4. Решта - правою кнопкою на порожньому місці.", "\n\nSwipe with two fingers, start typing to search, drop one icon on another to make a folder. Drag \(appName) from Applications to the Dock to open it with one click. F4 works too. Right-click an empty spot for more.")
+        let net = Update.mine ? L("\n\nПри запуске и раз в день Polka спрашивает у GitHub, нет ли новой версии. Это можно выключить там же.", "\n\nПід час запуску й раз на день Polka питає у GitHub, чи немає нової версії. Це можна вимкнути там само.", "\n\nAt launch and once a day Polka asks GitHub if there is a new version. You can turn this off in the same menu.") : ""
+        let how = L("\n\nЛистай двумя пальцами, начни печатать для поиска, перетащи иконку на иконку, чтобы сделать папку. Перетащи \(appName) из «Программ» в Dock, чтобы открывать одним щелчком. Ещё открывает \(Key.now.title). Остальное - по правой кнопке на пустом месте.\(net)", "\n\nГортай двома пальцями, почни друкувати для пошуку, перетягни іконку на іконку, щоб зробити папку. Перетягни \(appName) з «Програм» у Dock, щоб відкривати одним клацанням. Ще відкриває \(Key.now.title). Решта - правою кнопкою на порожньому місці.\(net)", "\n\nSwipe with two fingers, start typing to search, drop one icon on another to make a folder. Drag \(appName) from Applications to the Dock to open it with one click. \(Key.now.title) works too. Right-click an empty spot for more.\(net)")
         if r.apps > 0 { _ = ask(L("Всё на своих местах", "Усе на своїх місцях", "Everything is back in place"), L("Раскладка взята из старого Launchpad. Страниц: \(r.pages), папок: \(r.folders), программ: \(r.apps). Новые программы добавлены в конец.", "Розкладку взято зі старого Launchpad. Сторінок: \(r.pages), папок: \(r.folders), програм: \(r.apps). Нові програми додано в кінець.", "Layout restored from the old Launchpad. Pages: \(r.pages), folders: \(r.folders), apps: \(r.apps). New apps were added at the end.") + how, ["OK"], login: true) }
         else { _ = ask(L("Готово", "Готово", "All set"), L("Старой раскладки Launchpad на этом Mac не нашлось, поэтому программы стоят по алфавиту.", "Старої розкладки Launchpad на цьому Mac не знайшлося, тому програми стоять за абеткою.", "No old Launchpad layout was found on this Mac, so your apps are sorted by name.") + how, ["OK"], login: true) }
     }
@@ -213,8 +221,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
         _ = register()
     }
     func register() -> Bool {
-        let k = Key.now
-        return RegisterEventHotKey(UInt32(k.code), k.carbon, EventHotKeyID(signature: 0x4C504144, id: 1), GetApplicationEventTarget(), 0, &hot) == noErr
+        let all = Key.now == .usual ? [Key.usual, .spare] : [Key.now]
+        for (i, k) in all.enumerated() {
+            var r: EventHotKeyRef?
+            if RegisterEventHotKey(UInt32(k.code), k.carbon, EventHotKeyID(signature: 0x4C504144, id: UInt32(i + 1)), GetApplicationEventTarget(), 0, &r) == noErr, let r { hot.append(r) }
+        }
+        return !hot.isEmpty
     }
 }
 
@@ -266,7 +278,9 @@ if CommandLine.arguments.contains("--extras"), ProcessInfo.processInfo.environme
         for i in f.items { n.hide(i, false) }; ok("ничего не потерялось", Set(all(n)).count == total && all(n).count == total)
     }
     ok("клавиши: буква без добавок нельзя", Key.from(code: kVK_ANSI_A, flags: [], letter: "a") == nil && Key.from(code: kVK_ANSI_C, flags: .command, letter: "c") == nil)
-    let k = Key.from(code: kVK_Space, flags: [.option, .shift], letter: " ")!; Key.now = k; ok("клавиши: \(k.title) сохранилась", Key.now == k && k.carbon == UInt32(optionKey | shiftKey)); Key.now = .usual; ok("клавиши: снова F4", Key.now.title == "F4" && Key.now.carbon == 0)
+    let k = Key.from(code: kVK_Space, flags: [.option, .shift], letter: " ")!; Key.now = k; ok("клавиши: \(k.title) сохранилась", Key.now == k && k.carbon == UInt32(optionKey | shiftKey)); Key.now = .usual; ok("клавиши: снова \(Key.usual.title)", Key.now == .usual && Key.now.carbon == UInt32(optionKey))
+    ok("обновления: версии сравниваются числами", Update.newer("1.1.1", than: "1.1") && Update.newer("1.10", than: "1.9") && !Update.newer("1.1", than: "1.1.1") && !Update.newer("1.1.1", than: "1.1.1"))
+    ok("обновления: сообщать - да, ставить самой - нет", Update.tell && !Update.auto)
     let r = CGRect(x: 0, y: 0, width: 1000, height: 800), spots = [CGPoint(x: 0, y: 800), CGPoint(x: 999.5, y: 800), CGPoint(x: 0, y: 0.5), CGPoint(x: 999.5, y: 0.5)]
     ok("углы не путаются", (1...4).allSatisfy { c in spots.enumerated().allSatisfy { Corner.inside($1, r, c) == ($0 + 1 == c) } } && !Corner.inside(spots[0], r, 0))
     exit(0)
