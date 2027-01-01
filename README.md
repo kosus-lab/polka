@@ -28,8 +28,9 @@ Right-click an empty spot in the grid:
 - **Open at Login** is off by default. Turn it on so that the shortcut works right after a restart.
 - **Shortcut** is ⌥Space or F4. Your own one replaces both: any key with ⌃, ⌥ or ⇧⌘, or a single key from the F1-F12 row.
 - **Hot Corner** is off by default. Pick a corner and move the pointer all the way into it.
+- **Close by Clicking an Empty Spot** is on by default, like in the original Launchpad. Turn it off if Polka closes when you don't want it to: Esc, the shortcut and the Dock icon still close it.
 - **Show Hidden Apps** puts hidden apps back. To hide one, right-click its icon.
-- **Updates**: check now, notify about new versions (on by default, asks GitHub at launch and once a day) and update automatically (off by default). With both switched off Polka never goes online by itself. Every update is signed, and Polka installs only files with a valid signature.
+- **Updates**: check now, notify about new versions (on by default, asks GitHub at launch and once a day) and update automatically (off by default). With both switched off Polka never goes online by itself. Every update is signed, and Polka installs only files with a valid signature. After an update, a note in the grid tells you what has changed.
 - **Restore Old Launchpad Layout** and **Quit**.
 
 **Move to Trash** is in the menu of an app icon. Built-in macOS apps can't be removed, and settings of removed apps stay on your Mac.
@@ -66,8 +67,9 @@ Right-click an empty spot in the grid:
 - **Запускать при входе в систему** - по умолчанию выключено. Включи, чтобы клавиша работала сразу после перезагрузки.
 - **Клавиша** - ⌥Пробел или F4. Своя заменит обе: любая клавиша вместе с ⌃, ⌥ или ⇧⌘ либо одна из ряда F1-F12.
 - **Открывать углом экрана** - по умолчанию выключено. Выбери угол и веди курсор до упора.
+- **Закрывать щелчком по пустому месту** - включено, как в старом Launchpad. Выключи, если Polka закрывается случайно: Esc, сочетание клавиш и значок в Dock закрывают её по-прежнему.
 - **Вернуть скрытые** - вернуть программы в сетку. Скрыть программу можно правой кнопкой по её иконке.
-- **Обновления**: проверить сейчас, сообщать о новых версиях (включено, Polka спрашивает у GitHub при запуске и раз в день) и обновлять автоматически (выключено). Если выключить и то и другое, сама Polka в сеть не выходит. Каждое обновление подписано, файл без верной подписи не установится.
+- **Обновления**: проверить сейчас, сообщать о новых версиях (включено, Polka спрашивает у GitHub при запуске и раз в день) и обновлять автоматически (выключено). Если выключить и то и другое, сама Polka в сеть не выходит. Каждое обновление подписано, файл без верной подписи не установится. После обновления плашка в сетке расскажет, что изменилось.
 - **Вернуть раскладку старого Launchpad** и **Завершить**.
 
 **Удалить в Корзину** - в меню иконки. Встроенные программы macOS удалить нельзя, а настройки удалённых остаются на Mac.
