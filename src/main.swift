@@ -1,11 +1,13 @@
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
 
 final class Panel: NSWindow { override var canBecomeKey: Bool { true }; override var canBecomeMain: Bool { true } }
 
 final class Delegate: NSObject, NSApplicationDelegate {
     let m = Model(); var w: Panel!, board: Board!; var hidAt = Date.distantPast
     var sum: CGFloat = 0, speed: CGFloat = 0, swiping = false, wheelAt = Date.distantPast
+    let corner = Corner(); var hot: EventHotKeyRef?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         w = Panel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
@@ -16,7 +18,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
         m.close = { [weak self] in self?.hide() }
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .rightMouseDown]) { [weak self] e in self?.handle(e) ?? e }
         if installing() { return }
-        welcome(); hotkey(); show()
+        let quiet = Login.launched
+        welcome(); hotkey(); corner.start { [weak self] in if let s = self, !s.m.shown { s.toggle() } }
+        if !quiet { show() }
         if CommandLine.arguments.contains("--bench") { bench() }
     }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows f: Bool) -> Bool { toggle(); return false }
@@ -27,7 +31,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func show() {
         let at = NSEvent.mouseLocation
         guard let s = NSScreen.screens.first(where: { $0.frame.contains(at) }) ?? NSScreen.main else { return }
-                m.grid = Grid(size: s.frame.size, dock: max(24, s.visibleFrame.minY - s.frame.minY))
+        m.grid = Grid(size: s.frame.size, dock: max(24, s.visibleFrame.minY - s.frame.minY))
         m.query = ""; m.open = nil; m.pick = nil
         w.setFrame(s.frame, display: false); board.prepare(s)
         w.alphaValue = calm ? 1 : 0; NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
@@ -71,20 +75,40 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     func menu(_ e: NSEvent) {
         let p = CGPoint(x: e.locationInWindow.x, y: w.frame.height - e.locationInWindow.y)
+        items(p).popUp(positioning: nil, at: e.locationInWindow, in: w.contentView?.superview ?? w.contentView)
+    }
+    func items(_ p: CGPoint) -> NSMenu {
         let menu = NSMenu()
-        func add(_ t: String, _ f: @escaping () -> Void) { let i = NSMenuItem(title: t, action: #selector(run(_:)), keyEquivalent: ""); i.target = self; i.representedObject = f; menu.addItem(i) }
+        func add(_ t: String, _ to: NSMenu? = nil, on: Bool = false, _ f: @escaping () -> Void) { let i = NSMenuItem(title: t, action: #selector(run(_:)), keyEquivalent: ""); i.target = self; i.representedObject = f; i.state = on ? .on : .off; (to ?? menu).addItem(i) }
+        func sub(_ t: String) -> NSMenu { let i = NSMenuItem(title: t, action: nil, keyEquivalent: ""), s = NSMenu(); i.submenu = s; menu.addItem(i); return s }
         guard let s = m.hit(p) else {   // пустое место
+            let login = Login.on
+            add(L("Запускать при входе в систему", "Запускати під час входу в систему", "Open at Login"), on: login) { self.setLogin(!login) }
+            add(L("Клавиша: ", "Клавіша: ", "Shortcut: ") + Key.now.title + "…") { self.askKey() }
+            let c = sub(L("Открывать углом экрана", "Відкривати кутом екрана", "Hot Corner"))
+            for (i, n) in Corner.names.enumerated() { add(n, c, on: Corner.now == i) { Corner.now = i; self.corner.start { [weak self] in if let s = self, !s.m.shown { s.toggle() } } } }
+            let gone = m.hiddenApps
+            if !gone.isEmpty {
+                let h = sub(L("Вернуть скрытые", "Повернути приховані", "Show Hidden Apps"))
+                for a in gone { add(a.name, h) { self.m.hide(a.path, false) } }
+            }
+            menu.addItem(.separator())
             if !Old.pages().isEmpty { add(L("Вернуть раскладку старого Launchpad…", "Повернути розкладку старого Launchpad…", "Restore Old Launchpad Layout…")) { self.askRestore() } }
+            if appName == "Polka" { add(L("Проверить обновления (сейчас \(appVersion))…", "Перевірити оновлення (зараз \(appVersion))…", "Check for Updates (now \(appVersion))…")) { self.hide(); NSWorkspace.shared.open(URL(string: "https://github.com/kosus-lab/polka/releases/latest")!) } }
             add(L("Завершить ", "Завершити ", "Quit ") + appName) { NSApp.terminate(nil) }
-            menu.popUp(positioning: nil, at: e.locationInWindow, in: w.contentView?.superview ?? w.contentView); return
+            return menu
         }
         add(L("Открыть", "Відкрити", "Open")) { self.m.press(s) }
         if s.folder != nil { add(L("Разобрать папку", "Розібрати папку", "Ungroup")) { self.m.dissolve(s.id) } }
         else {
             add(L("Показать в Finder", "Показати у Finder", "Show in Finder")) { self.hide(); NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.id)]) }
             if m.open != nil { add(L("Убрать из папки", "Прибрати з папки", "Remove from Folder")) { self.m.takeOut(s.id) } }
+            menu.addItem(.separator())
+            if m.isHidden(s.id) { add(L("Вернуть в сетку", "Повернути в сітку", "Show in Grid")) { self.m.hide(s.id, false) } }
+            else { add(L("Скрыть из сетки", "Приховати із сітки", "Hide from Grid")) { self.m.hide(s.id, true) } }
+            if !s.id.hasPrefix("/System/") { add(L("Удалить в Корзину…", "Перемістити в Смітник…", "Move to Trash…")) { self.askTrash(s.id) } }
         }
-        menu.popUp(positioning: nil, at: e.locationInWindow, in: w.contentView?.superview ?? w.contentView)
+        return menu
     }
     @objc func run(_ i: NSMenuItem) { (i.representedObject as? () -> Void)?() }
 
@@ -103,9 +127,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 
     // MARK: установка и первый запуск
-    func ask(_ t: String, _ d: String, _ b: [String]) -> Bool {
+    func ask(_ t: String, _ d: String, _ b: [String], login: Bool = false) -> Bool {
         let a = NSAlert(); a.messageText = t; a.informativeText = d; b.forEach { a.addButton(withTitle: $0) }
-        NSApp.activate(ignoringOtherApps: true); return a.runModal() == .alertFirstButtonReturn
+        if login { a.showsSuppressionButton = true; a.suppressionButton?.title = L("Запускать при входе в систему, чтобы F4 работала всегда", "Запускати під час входу в систему, щоб F4 працювала завжди", "Open at login, so that F4 always works") }
+        NSApp.activate(ignoringOtherApps: true); let r = a.runModal() == .alertFirstButtonReturn
+        if login, a.suppressionButton?.state == .on { setLogin(true) }
+        return r
     }
     /// Запустили прямо с диска или из «Загрузок»: предлагаем установить
     func installing() -> Bool {
@@ -129,24 +156,65 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         return true
     }
+    /// Диалоги видны, только когда сетка спрятана
+    func aside(_ f: @escaping () -> Void) { hide(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: f) }
+    func setLogin(_ v: Bool) {
+        do { try Login.set(v); if v, !Login.on { aside { SMAppService.openSystemSettingsLoginItems() } } }   // система просит подтвердить
+        catch { aside { _ = self.ask(L("Не получилось изменить запуск при входе", "Не вдалося змінити запуск під час входу", "Couldn’t change Open at Login"), error.localizedDescription, ["OK"]) } }
+    }
+    func askKey() {
+        aside {
+            if let h = self.hot { UnregisterEventHotKey(h); self.hot = nil }
+            let a = NSAlert(), f = KeyField(Key.now)
+            a.messageText = L("Клавиша для \(appName)", "Клавіша для \(appName)", "Shortcut for \(appName)")
+            a.informativeText = L("Нажми новое сочетание: клавишу F1-F20 или любую вместе с ⌃, ⌥ либо ⇧⌘.", "Натисни нове сполучення: клавішу F1-F20 або будь-яку разом із ⌃, ⌥ чи ⇧⌘.", "Press a new shortcut: F1-F20, or any key with ⌃, ⌥ or ⇧⌘.")
+            a.accessoryView = f
+            for t in [L("Сохранить", "Зберегти", "Save"), L("Отмена", "Скасувати", "Cancel"), L("Вернуть F4", "Повернути F4", "Use F4")] { a.addButton(withTitle: t) }
+            a.window.initialFirstResponder = f; NSApp.activate(ignoringOtherApps: true)
+            let was = Key.now, r = a.runModal()
+            if r == .alertFirstButtonReturn { Key.now = f.key } else if r == .alertThirdButtonReturn { Key.now = .usual }
+            if !self.register() {
+                Key.now = was; _ = self.register()
+                _ = self.ask(L("Это сочетание занято", "Це сполучення зайняте", "This shortcut is taken"), L("Его использует другая программа. Осталось прежнее: ", "Його використовує інша програма. Залишилося попереднє: ", "Another app uses it. Keeping the previous one: ") + was.title, ["OK"])
+            }
+        }
+    }
+    func askTrash(_ path: String) {
+        guard let app = m.apps[path] else { return }
+        aside {
+            if NSWorkspace.shared.runningApplications.contains(where: { $0.bundleURL?.path == path }) {
+                _ = self.ask(L("«\(app.name)» сейчас открыта", "«\(app.name)» зараз відкрита", "“\(app.name)” is open"), L("Закрой программу и попробуй ещё раз.", "Закрий програму і спробуй ще раз.", "Quit the app and try again."), ["OK"])
+            } else if self.ask(L("Удалить «\(app.name)» в Корзину?", "Перемістити «\(app.name)» у Смітник?", "Move “\(app.name)” to the Trash?"), L("Настройки и документы программы останутся на Mac. Вернуть её можно из Корзины.", "Налаштування й документи програми залишаться на Mac. Повернути її можна зі Смітника.", "Its settings and documents stay on your Mac. You can put it back from the Trash."), [L("Удалить", "Перемістити", "Move to Trash"), L("Отмена", "Скасувати", "Cancel")]) {
+                NSWorkspace.shared.recycle([URL(fileURLWithPath: path)]) { _, e in DispatchQueue.main.async {
+                    if let e { _ = self.ask(L("Не получилось удалить «\(app.name)»", "Не вдалося видалити «\(app.name)»", "Couldn’t remove “\(app.name)”"), e.localizedDescription, ["OK"]) }
+                    self.show()
+                } }
+                return
+            }
+            self.show()
+        }
+    }
     func welcome() {
         guard let r = m.restored, ProcessInfo.processInfo.environment["LAUNCHPAD_STAY"] == nil else { return }
-        let how = L("\n\nЛистай двумя пальцами, начни печатать для поиска, перетащи иконку на иконку, чтобы сделать папку. Перетащи \(appName) из «Программ» в Dock, чтобы открывать одним щелчком. Ещё открывает F4.", "\n\nГортай двома пальцями, почни друкувати для пошуку, перетягни іконку на іконку, щоб зробити папку. Перетягни \(appName) з «Програм» у Dock, щоб відкривати одним клацанням. Ще відкриває F4.", "\n\nSwipe with two fingers, start typing to search, drop one icon on another to make a folder. Drag \(appName) from Applications to the Dock to open it with one click. F4 works too.")
-        if r.apps > 0 { _ = ask(L("Всё на своих местах", "Усе на своїх місцях", "Everything is back in place"), L("Раскладка взята из старого Launchpad. Страниц: \(r.pages), папок: \(r.folders), программ: \(r.apps). Новые программы добавлены в конец.", "Розкладку взято зі старого Launchpad. Сторінок: \(r.pages), папок: \(r.folders), програм: \(r.apps). Нові програми додано в кінець.", "Layout restored from the old Launchpad. Pages: \(r.pages), folders: \(r.folders), apps: \(r.apps). New apps were added at the end.") + how, ["OK"]) }
-        else { _ = ask(L("Готово", "Готово", "All set"), L("Старой раскладки Launchpad на этом Mac не нашлось, поэтому программы стоят по алфавиту.", "Старої розкладки Launchpad на цьому Mac не знайшлося, тому програми стоять за абеткою.", "No old Launchpad layout was found on this Mac, so your apps are sorted by name.") + how, ["OK"]) }
+        let how = L("\n\nЛистай двумя пальцами, начни печатать для поиска, перетащи иконку на иконку, чтобы сделать папку. Перетащи \(appName) из «Программ» в Dock, чтобы открывать одним щелчком. Ещё открывает F4. Остальное - по правой кнопке на пустом месте.", "\n\nГортай двома пальцями, почни друкувати для пошуку, перетягни іконку на іконку, щоб зробити папку. Перетягни \(appName) з «Програм» у Dock, щоб відкривати одним клацанням. Ще відкриває F4. Решта - правою кнопкою на порожньому місці.", "\n\nSwipe with two fingers, start typing to search, drop one icon on another to make a folder. Drag \(appName) from Applications to the Dock to open it with one click. F4 works too. Right-click an empty spot for more.")
+        if r.apps > 0 { _ = ask(L("Всё на своих местах", "Усе на своїх місцях", "Everything is back in place"), L("Раскладка взята из старого Launchpad. Страниц: \(r.pages), папок: \(r.folders), программ: \(r.apps). Новые программы добавлены в конец.", "Розкладку взято зі старого Launchpad. Сторінок: \(r.pages), папок: \(r.folders), програм: \(r.apps). Нові програми додано в кінець.", "Layout restored from the old Launchpad. Pages: \(r.pages), folders: \(r.folders), apps: \(r.apps). New apps were added at the end.") + how, ["OK"], login: true) }
+        else { _ = ask(L("Готово", "Готово", "All set"), L("Старой раскладки Launchpad на этом Mac не нашлось, поэтому программы стоят по алфавиту.", "Старої розкладки Launchpad на цьому Mac не знайшлося, тому програми стоять за абеткою.", "No old Launchpad layout was found on this Mac, so your apps are sorted by name.") + how, ["OK"], login: true) }
     }
     func askRestore() {
-        hide()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        aside {
             if self.ask(L("Вернуть раскладку старого Launchpad?", "Повернути розкладку старого Launchpad?", "Restore the old Launchpad layout?"), L("Нынешняя расстановка иконок и папок заменится старой.", "Поточне розташування іконок і папок заміниться старим.", "Your current icon and folder arrangement will be replaced."), [L("Вернуть", "Повернути", "Restore"), L("Отмена", "Скасувати", "Cancel")]) { self.m.restoreOld() }
             self.show()
         }
     }
 
     func hotkey() {
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)), ref: EventHotKeyRef?
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, d in Unmanaged<Delegate>.fromOpaque(d!).takeUnretainedValue().toggle(); return noErr }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        RegisterEventHotKey(UInt32(kVK_F4), 0, EventHotKeyID(signature: 0x4C504144, id: 1), GetApplicationEventTarget(), 0, &ref)
+        _ = register()
+    }
+    func register() -> Bool {
+        let k = Key.now
+        return RegisterEventHotKey(UInt32(k.code), k.carbon, EventHotKeyID(signature: 0x4C504144, id: 1), GetApplicationEventTarget(), 0, &hot) == noErr
     }
 }
 
@@ -181,6 +249,32 @@ if CommandLine.arguments.contains("--drag"), ProcessInfo.processInfo.environment
     ok("ничего не потерялось", m.pages.joined().flatMap(\.items).sorted() == total)
     let n = Model(); ok("сохранилось на диск", n.pages == m.pages)
     exit(0)
+}
+// Проверка скрытия, клавиш и углов: LAUNCHPAD_DIR=<временная папка> Launchpad --extras
+if CommandLine.arguments.contains("--extras"), ProcessInfo.processInfo.environment["LAUNCHPAD_DIR"] != nil {
+    func ok(_ n: String, _ c: Bool) { print(c ? "ok  " : "BAD ", n) }
+    let m = Model(), all = { (m: Model) in m.pages.joined().flatMap(\.items) }, total = all(m).count
+    let x = m.pages.joined().first { $0.folder == nil }!.id
+    m.hide(x, true); ok("скрытой нет в сетке", !all(m).contains(x) && all(m).count == total - 1)
+    m.query = m.apps[x]!.name; ok("поиск находит скрытую", m.found.contains { $0.path == x }); m.query = ""
+    let n = Model(); ok("скрытие сохранилось", n.isHidden(x) && !all(n).contains(x) && n.hiddenApps.map(\.path) == [x])
+    n.hide(x, false); ok("вернулась", all(n).contains(x) && all(n).count == total && n.hiddenApps.isEmpty)
+    if let f = n.pages.joined().first(where: { $0.folder != nil && $0.items.count > 1 }) {
+        let y = f.items[0]; n.open = f.id; n.hide(y, true); ok("скрыта из папки, папка открыта", n.folder.map { !$0.items.contains(y) } ?? false)
+        n.hide(y, false); ok("вернулась в свою папку", n.folder?.items.contains(y) ?? false)
+        for i in f.items { n.hide(i, true) }; ok("пустая папка закрылась", n.open == nil && n.find(f.id) == nil)
+        for i in f.items { n.hide(i, false) }; ok("ничего не потерялось", Set(all(n)).count == total && all(n).count == total)
+    }
+    ok("клавиши: буква без добавок нельзя", Key.from(code: kVK_ANSI_A, flags: [], letter: "a") == nil && Key.from(code: kVK_ANSI_C, flags: .command, letter: "c") == nil)
+    let k = Key.from(code: kVK_Space, flags: [.option, .shift], letter: " ")!; Key.now = k; ok("клавиши: \(k.title) сохранилась", Key.now == k && k.carbon == UInt32(optionKey | shiftKey)); Key.now = .usual; ok("клавиши: снова F4", Key.now.title == "F4" && Key.now.carbon == 0)
+    let r = CGRect(x: 0, y: 0, width: 1000, height: 800), spots = [CGPoint(x: 0, y: 800), CGPoint(x: 999.5, y: 800), CGPoint(x: 0, y: 0.5), CGPoint(x: 999.5, y: 0.5)]
+    ok("углы не путаются", (1...4).allSatisfy { c in spots.enumerated().allSatisfy { Corner.inside($1, r, c) == ($0 + 1 == c) } } && !Corner.inside(spots[0], r, 0))
+    exit(0)
+}
+// Автозапуск из терминала: Polka --login on | off (без слова - только состояние)
+if let i = CommandLine.arguments.firstIndex(of: "--login") {
+    if CommandLine.arguments.count > i + 1 { do { try Login.set(CommandLine.arguments[i + 1] == "on") } catch { print("ошибка:", error.localizedDescription) } }
+    print("автозапуск:", Login.on ? "включён" : "выключен", SMAppService.mainApp.status.rawValue); exit(0)
 }
 let app = NSApplication.shared, delegate = Delegate()
 app.delegate = delegate; app.setActivationPolicy(.accessory)   // как системный Launchpad: нет в Cmd+Tab и нет точки в Dock

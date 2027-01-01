@@ -1,11 +1,12 @@
 import AppKit
 
 struct Slot: Codable, Identifiable, Equatable { var id: String; var folder: String?; var items: [String] }
-struct Saved: Codable { var pages: [[Slot]]; var homes: [String: String]; var keys: [String: String] }
+struct Saved: Codable { var pages: [[Slot]]; var homes: [String: String]; var keys: [String: String]; var hidden: Set<String>? }
 
 var calm: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
 let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Polka"
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
 /// Где что стоит на экране: по этой сетке и рисуем, и ловим мышь
 struct Grid {
@@ -58,6 +59,8 @@ final class Model {
     private func moving(_ f: () -> Void) { f(); board?.sync(animated: true) }
     var close: () -> Void = {}
     private var homes: [String: String] = [:], keys: [String: String] = [:]
+    /// Скрытые из сетки программы (по key), поиск их находит
+    private(set) var hidden = Set<String>()
     private let file: URL = {
         let d = URL(fileURLWithPath: ProcessInfo.processInfo.environment["LAUNCHPAD_DIR"] ?? NSHomeDirectory() + "/Library/Application Support/" + appName)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -66,7 +69,7 @@ final class Model {
 
     init() {
         if let d = try? Data(contentsOf: file) {
-            if let s = try? JSONDecoder().decode(Saved.self, from: d) { pages = s.pages; homes = s.homes; keys = s.keys }
+            if let s = try? JSONDecoder().decode(Saved.self, from: d) { pages = s.pages; homes = s.homes; keys = s.keys; hidden = s.hidden ?? [] }
             else { try? d.write(to: file.appendingPathExtension("broken")) }
         }
         place(Scan.all())
@@ -89,7 +92,7 @@ final class Model {
         if now.isEmpty { return }
         apps = now
         if pages.isEmpty { seed() }
-        let placed = Set(pages.joined().flatMap(\.items))
+        let placed = Set(pages.joined().flatMap(\.items)), now = now.filter { !hidden.contains($0.value.key) }
         var fresh = now.values.filter { !placed.contains($0.path) }
         for p in pages.indices { for s in pages[p].indices {
             pages[p][s].items = pages[p][s].items.compactMap { x in
@@ -149,7 +152,7 @@ final class Model {
 
     func save() {
         keys = apps.mapValues(\.key)
-        if let d = try? JSONEncoder().encode(Saved(pages: pages, homes: homes, keys: keys)) { try? d.write(to: file, options: .atomic) }
+        if let d = try? JSONEncoder().encode(Saved(pages: pages, homes: homes, keys: keys, hidden: hidden)) { try? d.write(to: file, options: .atomic) }
     }
     /// Лишнее со страницы переходит на следующую, пустые папки и страницы исчезают
     func tidy(keepEmpty: Bool = false) {
@@ -205,6 +208,14 @@ final class Model {
     func takeOut(_ path: String) {
         guard let o = open, let (p, s) = find(o) else { return }
         moving { pages[p][s].items.removeAll { $0 == path }; pages[p].insert(Slot(id: path, folder: nil, items: [path]), at: s + 1); unwrap(o); if find(o) == nil { open = nil }; tidy() }; save()
+    }
+    func isHidden(_ path: String) -> Bool { apps[path].map { hidden.contains($0.key) } ?? false }
+    var hiddenApps: [App] { apps.values.filter { hidden.contains($0.key) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+    /// Скрытая программа при возврате встаёт в свою папку, а если её нет - в конец
+    func hide(_ path: String, _ on: Bool) {
+        guard let k = apps[path]?.key else { return }
+        if on { hidden.insert(k) } else { hidden.remove(k) }
+        moving { place(apps); if let o = open, find(o) == nil { open = nil } }
     }
     private func unwrap(_ id: String) { if let (p, s) = find(id), pages[p][s].items.count == 1 { let x = pages[p][s].items[0]; pages[p][s] = Slot(id: x, folder: nil, items: [x]) } }
 
