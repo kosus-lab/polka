@@ -58,6 +58,8 @@ final class Model {
     /// Изменить раскладку и плавно показать результат
     private func moving(_ f: () -> Void) { f(); board?.sync(animated: true) }
     var close: () -> Void = {}
+    /// Закрывать сетку щелчком по пустому месту, как в старом Launchpad
+    static var blank: Bool { get { prefs.object(forKey: "blank") as? Bool ?? true } set { prefs.set(newValue, forKey: "blank") } }
     private var homes: [String: String] = [:], keys: [String: String] = [:]
     /// Скрытые из сетки программы (по key), поиск их находит
     private(set) var hidden = Set<String>()
@@ -280,7 +282,7 @@ final class Model {
         if hypot(p.x - began.x, p.y - began.y) > 7 { return }
         if let s = hit(p) { press(s) }
         else if let f = folder { if !grid.panel(f.items.count).contains(p) { moving { open = nil }; board?.focusSearch() } }
-        else { close() }
+        else if Model.blank { close() } else { board?.focusSearch() }
     }
 
     private func think(_ p: CGPoint) {

@@ -21,7 +21,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         if installing() { return }
         let quiet = Login.launched
         welcome(); hotkey(); corner.start { [weak self] in if let s = self, !s.m.shown { s.toggle() } }
-        Login.keep(); watchUpdates()
+        Login.keep(); watchUpdates(); board.news = News.unread(first: m.restored != nil)
         if !quiet, !CommandLine.arguments.contains("--quiet") { show() }   // --quiet - после автообновления
         if CommandLine.arguments.contains("--bench") { bench() }
     }
@@ -77,6 +77,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     func menu(_ e: NSEvent) {
         let p = CGPoint(x: e.locationInWindow.x, y: w.frame.height - e.locationInWindow.y)
+        if board.covered(p) { return }
         items(p).popUp(positioning: nil, at: e.locationInWindow, in: w.contentView?.superview ?? w.contentView)
     }
     func items(_ p: CGPoint) -> NSMenu {
@@ -89,6 +90,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             add(L("Клавиша: ", "Клавіша: ", "Shortcut: ") + Key.now.title + "…") { self.askKey() }
             let c = sub(L("Открывать углом экрана", "Відкривати кутом екрана", "Hot Corner"))
             for (i, n) in Corner.names.enumerated() { add(n, c, on: Corner.now == i) { Corner.now = i; self.corner.start { [weak self] in if let s = self, !s.m.shown { s.toggle() } } } }
+            add(L("Закрывать щелчком по пустому месту", "Закривати клацанням по порожньому місцю", "Close by Clicking an Empty Spot"), on: Model.blank) { Model.blank.toggle() }
             let gone = m.hiddenApps
             if !gone.isEmpty {
                 let h = sub(L("Вернуть скрытые", "Повернути приховані", "Show Hidden Apps"))
@@ -101,6 +103,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 add(L("Проверить сейчас (версия \(appVersion))…", "Перевірити зараз (версія \(appVersion))…", "Check Now (version \(appVersion))…"), u) { self.checkNow() }
                 add(L("Сообщать о новых версиях", "Повідомляти про нові версії", "Notify About New Versions"), u, on: Update.tell) { Update.tell.toggle(); self.board.notice = Update.tell ? self.noticeText : nil; self.lookForUpdate() }
                 add(L("Обновлять автоматически", "Оновлювати автоматично", "Update Automatically"), u, on: Update.auto) { Update.auto.toggle(); self.lookForUpdate() }
+                add(L("Что изменилось", "Що змінилося", "What’s New"), u) { self.board.news = News.latest }
             }
             add(L("Завершить ", "Завершити ", "Quit ") + appName) { NSApp.terminate(nil) }
             return menu
@@ -281,6 +284,16 @@ if CommandLine.arguments.contains("--extras"), ProcessInfo.processInfo.environme
     let k = Key.from(code: kVK_Space, flags: [.option, .shift], letter: " ")!; Key.now = k; ok("клавиши: \(k.title) сохранилась", Key.now == k && k.carbon == UInt32(optionKey | shiftKey)); Key.now = .usual; ok("клавиши: снова \(Key.usual.title)", Key.now == .usual && Key.now.carbon == UInt32(optionKey))
     ok("обновления: версии сравниваются числами", Update.newer("1.1.1", than: "1.1") && Update.newer("1.10", than: "1.9") && !Update.newer("1.1", than: "1.1.1") && !Update.newer("1.1.1", than: "1.1.1"))
     ok("обновления: сообщать - да, ставить самой - нет", Update.tell && !Update.auto)
+    var shut = 0; n.close = { shut += 1 }; n.open = nil
+    func tap(_ p: CGPoint) { n.dragChanged(p, p); n.dragEnded(p, p) }
+    let void = CGPoint(x: 3, y: 3)
+    prefs.removeObject(forKey: "blank"); tap(void); ok("пустое место: сначала закрывает", Model.blank && n.hit(void) == nil && shut == 1)
+    Model.blank = false; tap(void); ok("пустое место: выключено - не закрывает", shut == 1)
+    if let f = n.pages.joined().first(where: { $0.folder != nil }) { n.open = f.id; tap(void); ok("пустое место: открытая папка всё равно закрывается", n.open == nil && shut == 1) }
+    n.escape(); ok("пустое место: Esc закрывает всегда", shut == 2); prefs.removeObject(forKey: "blank")
+    News.seen = nil; ok("что изменилось: есть запись об этой версии, после обновления показать", News.all[0].version == appVersion && !News.latest.isEmpty && News.unread(first: false) == News.latest)
+    ok("что изменилось: при первой установке молчит", News.unread(first: true).isEmpty && News.unread(first: false).isEmpty)
+    News.seen = "1.1.1"; ok("что изменилось: после 1.1.1 показать", !News.unread(first: false).isEmpty); News.seen = nil
     let r = CGRect(x: 0, y: 0, width: 1000, height: 800), spots = [CGPoint(x: 0, y: 800), CGPoint(x: 999.5, y: 800), CGPoint(x: 0, y: 0.5), CGPoint(x: 999.5, y: 0.5)]
     ok("углы не путаются", (1...4).allSatisfy { c in spots.enumerated().allSatisfy { Corner.inside($1, r, c) == ($0 + 1 == c) } } && !Corner.inside(spots[0], r, 0))
     exit(0)

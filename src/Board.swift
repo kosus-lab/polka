@@ -39,6 +39,18 @@ enum Art {
         guard let i = draw(Int(w), Int(h), { at.draw(with: NSRect(x: 0, y: h * 0.2, width: w, height: h), options: [.truncatesLastVisibleLine]) }) else { return nil }
         labels[key] = (i, CGSize(width: w / scale, height: h / scale)); return labels[key]
     }
+    /// Заголовок и пункты с переносом строк
+    static func note(_ title: String, _ items: [String], _ font: CGFloat, _ width: CGFloat, _ scale: CGFloat) -> (CGImage, CGSize)? {
+        let t = NSMutableAttributedString(), f = font * scale
+        func add(_ s: String, _ n: NSFont, _ white: CGFloat, _ gap: CGFloat, _ indent: CGFloat, _ tail: CGFloat) {
+            let p = NSMutableParagraphStyle(); p.paragraphSpacingBefore = gap; p.headIndent = indent; p.tailIndent = -tail; p.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+            t.append(NSAttributedString(string: s, attributes: [.font: n, .foregroundColor: NSColor(white: 1, alpha: white), .paragraphStyle: p]))
+        }
+        add(title, .systemFont(ofSize: f * 1.1, weight: .semibold), 1, 0, 0, f * 2)   // справа место под крестик
+        for i in items { add("\n•\t" + i, .systemFont(ofSize: f), 0.92, f * 0.55, f, 0) }
+        let o: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading], w = width * scale, h = ceil(t.boundingRect(with: NSSize(width: w, height: 1e5), options: o).height)
+        return draw(Int(w), Int(h)) { t.draw(with: NSRect(x: 0, y: 0, width: w, height: h), options: o) }.map { ($0, CGSize(width: width, height: h / scale)) }
+    }
     static func reset() { labels = [:] }
 
     /// Обои, размытые один раз
@@ -105,6 +117,7 @@ final class Board: NSView, NSTextFieldDelegate {
         boxPlate.backgroundColor = CGColor(gray: 1, alpha: 0.18); boxPlate.cornerRadius = 34; boxPlate.cornerCurve = .continuous; box.addSublayer(boxPlate); box.isHidden = true
         bar.backgroundColor = CGColor(gray: 1, alpha: 0.16); bar.cornerRadius = 12; bar.cornerCurve = .continuous; bar.addSublayer(lens); bar.addSublayer(cross)
         pill.backgroundColor = CGColor(srgbRed: 0.36, green: 0.4, blue: 0.9, alpha: 1); pill.cornerRadius = 12; pill.cornerCurve = .continuous; pill.isHidden = true; pill.addSublayer(pillText); stage.layer!.addSublayer(pill)
+        card.backgroundColor = CGColor(srgbRed: 0.15, green: 0.16, blue: 0.3, alpha: 1); card.cornerRadius = 18; card.cornerCurve = .continuous; card.isHidden = true; card.addSublayer(cardText); card.addSublayer(cardX); stage.layer!.addSublayer(card)
         for f in [search, name] { f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none; f.textColor = .white; f.delegate = self; f.cell?.isScrollable = true; f.cell?.wraps = false; f.appearance = NSAppearance(named: .darkAqua); addSubview(f) }
         search.setAccessibilityLabel(L("Поиск", "Пошук", "Search")); name.alignment = .center; name.isHidden = true; name.setAccessibilityLabel(L("Название папки", "Назва папки", "Folder Name"))
         none.textColor = NSColor.white.withAlphaComponent(0.75); none.font = .systemFont(ofSize: 24, weight: .medium); none.alignment = .center; none.isHidden = true; addSubview(none)
@@ -122,6 +135,26 @@ final class Board: NSView, NSTextFieldDelegate {
         pill.frame = CGRect(x: m.grid.size.width - m.grid.side * 0.5 - w, y: bar.frame.midY - h / 2, width: w, height: h)
         pillText.contents = img; pillText.contentsScale = scale; pillText.frame = CGRect(x: (w - z.width) / 2, y: (h - z.height) / 2, width: z.width, height: z.height)
     }
+
+    /// Что изменилось после обновления: под плашкой о новой версии. Закрывается щелчком
+    var news: [String] = [] { didSet { if news != oldValue { cardKey = ""; sync() } } }
+    private let card = CALayer(), cardText = CALayer(), cardX = CALayer()
+    private var cardKey = ""
+    private func showNews() {
+        card.isHidden = news.isEmpty || m.drag != nil || m.open != nil || !m.query.isEmpty
+        let f = m.grid.font, k = "\(f)|\(scale)|\(bar.frame)|\(m.grid.size)"
+        if card.isHidden || k == cardKey { return }
+        guard let (img, z) = Art.note(News.title, news, f, f * 23, scale) else { return }
+        cardKey = k
+        CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
+        let pad = f * 1.1, w = z.width + pad * 2, x = cross.bounds.size
+        card.frame = CGRect(x: m.grid.size.width - m.grid.side * 0.5 - w, y: bar.frame.maxY + 12, width: w, height: z.height + pad * 2)
+        cardText.contents = img; cardText.contentsScale = scale; cardText.frame = CGRect(x: pad, y: pad, width: z.width, height: z.height)
+        cardX.contents = cross.contents; cardX.opacity = 0.8; cardX.frame = CGRect(x: w - pad * 0.8 - x.width, y: pad * 0.9, width: x.width, height: x.height)
+    }
+    private func readNews() { News.seen = appVersion; news = []; focusSearch() }
+    /// Точка закрыта плашкой: иконка под ней не нажимается
+    func covered(_ p: CGPoint) -> Bool { (!pill.isHidden && pill.frame.contains(p)) || (!card.isHidden && card.frame.contains(p)) }
 
     // MARK: подготовка
     func prepare(_ s: NSScreen) {
@@ -188,7 +221,7 @@ final class Board: NSView, NSTextFieldDelegate {
         // Плитка под мышью
         if let d = m.drag { if carried == nil { let t = Tile(); t.zPosition = 10; t.transform = CATransform3DMakeScale(1.12, 1.12, 1); t.set(d, m, scale, label: false); stage.layer!.addSublayer(t); carried = t } }
         else if let c = carried { c.removeFromSuperlayer(); carried = nil }
-        showNotice(); marks(); access()
+        showNotice(); showNews(); marks(); access()
         let first = (m.pages.indices.contains(m.page) ? m.pages[m.page] : []).flatMap { $0.items.prefix(9) }
         Art.load(first) { self.sync() }; Art.load(Array(m.apps.keys)) { self.sync() }
     }
@@ -242,6 +275,7 @@ final class Board: NSView, NSTextFieldDelegate {
     override func mouseDown(with e: NSEvent) {
         let p = at(e); began = nil
         if !pill.isHidden, pill.frame.contains(p) { onNotice(); return }
+        if !card.isHidden, card.frame.contains(p) { readNews(); return }
         if bar.frame.contains(p) { if !m.query.isEmpty, p.x > bar.frame.maxX - 40 { m.query = "" }; focusSearch(); return }
         if m.query.isEmpty, m.open == nil, let i = m.pages.indices.first(where: { dot($0).contains(p) }) { m.go(i); return }
         if naming { focusSearch() }
@@ -265,12 +299,13 @@ final class Board: NSView, NSTextFieldDelegate {
     private func make() -> [Spot] {
         func one(_ t: String, _ r: CGRect, _ f: @escaping () -> Void) -> Spot { let s = Spot(); s.setAccessibilityRole(.button); s.setAccessibilityLabel(t); s.setAccessibilityParent(self); s.setAccessibilityFrameInParentSpace(CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height)); s.act = f; return s }
         let top = pill.isHidden ? [] : [one(notice ?? "", pill.frame) { self.onNotice() }]
+        let note = card.isHidden ? [] : [one(([News.title] + news).joined(separator: ". ") + ". " + L("Закрыть", "Закрити", "Close"), card.frame) { self.readNews() }]
         let g = m.grid, k = CGSize(width: g.icon * 1.1, height: g.cell.height * 0.9)
         let r = { (c: CGPoint) in CGRect(x: c.x - k.width / 2, y: c.y - k.height / 2, width: k.width, height: k.height) }
         let one1 = { (p: String, c: CGPoint) in one(self.m.apps[p]?.name ?? "", r(c)) { self.m.launch(p) } }
         if !m.query.isEmpty { return m.found.enumerated().map { one1($1.path, g.center($0)) } }
         if let f = m.folder { return f.items.enumerated().map { one1($1, g.inner($0, f.items.count)) } }
-        return top + (m.pages.indices.contains(m.page) ? m.pages[m.page] : []).enumerated().map { i, s in one(m.title(s), r(g.center(i))) { self.m.press(s) } }
+        return top + note + (m.pages.indices.contains(m.page) ? m.pages[m.page] : []).enumerated().map { i, s in one(m.title(s), r(g.center(i))) { self.m.press(s) } }
             + m.pages.indices.map { i in one(L("Страница", "Сторінка", "Page") + " \(i + 1)", dot(i)) { self.m.go(i) } }
     }
 }
